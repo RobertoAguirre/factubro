@@ -1,43 +1,53 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { db, nowIso } from './db.js';
+import { col, nowIso, serialize } from './db.js';
 import { decrypt } from './crypto.js';
 import { runInfraJob, runTicketJob } from './playwright/runner.js';
 
 let running = false;
 
-function appendLog(jobId, line) {
-  const job = db.prepare('SELECT log FROM jobs WHERE id = ?').get(jobId);
+async function appendLog(jobId, line) {
+  const job = await col('jobs').findOne({ _id: jobId });
   const log = `${job?.log || ''}${new Date().toISOString()} ${line}\n`;
-  db.prepare('UPDATE jobs SET log = ?, updated_at = ? WHERE id = ?').run(log, nowIso(), jobId);
+  await col('jobs').updateOne({ _id: jobId }, { $set: { log, updated_at: nowIso() } });
 }
 
-function setStatus(jobId, status, error = null) {
-  db.prepare('UPDATE jobs SET status = ?, error = ?, updated_at = ? WHERE id = ?').run(status, error, nowIso(), jobId);
+async function setStatus(jobId, status, error = null) {
+  await col('jobs').updateOne({ _id: jobId }, { $set: { status, error, updated_at: nowIso() } });
 }
 
-function saveInvoice({ userId, rfcId, jobId, source, merchant, files, total }) {
+async function saveInvoice({ userId, rfcId, jobId, source, merchant, files, total }) {
   const xml = files.find((f) => f.toLowerCase().endsWith('.xml')) || null;
   const pdf = files.find((f) => f.toLowerCase().endsWith('.pdf')) || files.find((f) => f.toLowerCase().endsWith('.png')) || null;
   const id = randomUUID();
-  db.prepare(
-    `INSERT INTO invoices (id, user_id, rfc_id, job_id, source, merchant, uuid, xml_path, pdf_path, total, issued_at, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(id, userId, rfcId || null, jobId, source, merchant || null, null, xml, pdf, total ?? null, nowIso(), nowIso());
+  await col('invoices').insertOne({
+    _id: id,
+    user_id: userId,
+    rfc_id: rfcId || null,
+    job_id: jobId,
+    source,
+    merchant: merchant || null,
+    uuid: null,
+    xml_path: xml,
+    pdf_path: pdf,
+    total: total ?? null,
+    issued_at: nowIso(),
+    created_at: nowIso()
+  });
   return id;
 }
 
 async function processTicket(job) {
-  const ticket = db.prepare('SELECT * FROM tickets WHERE id = ?').get(job.ref_id);
+  const ticket = serialize(await col('tickets').findOne({ _id: job.ref_id }));
   if (!ticket) throw new Error('Ticket no encontrado');
-  const rfc = db.prepare('SELECT * FROM rfcs WHERE id = ?').get(ticket.rfc_id);
+  const rfc = serialize(await col('rfcs').findOne({ _id: ticket.rfc_id }));
   if (!rfc) throw new Error('Selecciona un RFC antes de facturar');
-  const user = db.prepare('SELECT email FROM users WHERE id = ?').get(ticket.user_id);
-  const extracted = JSON.parse(ticket.extracted_json || '{}');
+  const user = serialize(await col('users').findOne({ _id: ticket.user_id }));
+  const extracted = ticket.extracted || {};
   const log = (line) => appendLog(job.id, line);
 
-  db.prepare('UPDATE tickets SET status = ? WHERE id = ?').run('processing', ticket.id);
+  await col('tickets').updateOne({ _id: ticket.id }, { $set: { status: 'processing' } });
   const result = await runTicketJob({
     ticket: { ...ticket, email: user.email },
     rfc,
@@ -46,7 +56,7 @@ async function processTicket(job) {
   });
 
   if (result.files.length) {
-    saveInvoice({
+    await saveInvoice({
       userId: ticket.user_id,
       rfcId: ticket.rfc_id,
       jobId: job.id,
@@ -55,15 +65,15 @@ async function processTicket(job) {
       files: result.files,
       total: extracted.total
     });
-    db.prepare('UPDATE tickets SET status = ?, notes = ? WHERE id = ?').run('done', result.message, ticket.id);
+    await col('tickets').updateOne({ _id: ticket.id }, { $set: { status: 'done', notes: result.message } });
   } else {
-    db.prepare('UPDATE tickets SET status = ?, notes = ? WHERE id = ?').run('needs_review', result.message, ticket.id);
+    await col('tickets').updateOne({ _id: ticket.id }, { $set: { status: 'needs_review', notes: result.message } });
   }
   return result;
 }
 
 async function processInfra(job) {
-  const creds = db.prepare('SELECT * FROM credentials WHERE user_id = ?').all(job.user_id);
+  const creds = (await col('credentials').find({ user_id: job.user_id }).toArray()).map(serialize);
   if (!creds.length) throw new Error('No hay credenciales de infraestructura');
   const log = (line) => appendLog(job.id, line);
   const summaries = [];
@@ -73,7 +83,7 @@ async function processInfra(job) {
       const secret = decrypt(credential.secret_encrypted);
       const result = await runInfraJob({ credential, secret, log });
       if (result.files.some((f) => /\.(pdf|xml|zip)$/i.test(f))) {
-        saveInvoice({
+        await saveInvoice({
           userId: job.user_id,
           rfcId: null,
           jobId: job.id,
@@ -84,7 +94,7 @@ async function processInfra(job) {
       }
       summaries.push(result.message);
     } catch (err) {
-      log(`${credential.provider}: ${err.message}`);
+      await log(`${credential.provider}: ${err.message}`);
       summaries.push(`${credential.provider}: ${err.message}`);
     }
   }
@@ -93,34 +103,41 @@ async function processInfra(job) {
 
 export async function tickQueue() {
   if (running) return;
-  const job = db.prepare(`SELECT * FROM jobs WHERE status = 'queued' ORDER BY created_at ASC LIMIT 1`).get();
+  const job = serialize(await col('jobs').find({ status: 'queued' }).sort({ created_at: 1 }).limit(1).next());
   if (!job) return;
   running = true;
-  setStatus(job.id, 'running');
-  appendLog(job.id, 'Worker tomó el trabajo');
+  await setStatus(job.id, 'running');
+  await appendLog(job.id, 'Worker tomó el trabajo');
   try {
     const result = job.type === 'infra' ? await processInfra(job) : await processTicket(job);
-    appendLog(job.id, result.message || 'Listo');
-    setStatus(job.id, 'done');
+    await appendLog(job.id, result.message || 'Listo');
+    await setStatus(job.id, 'done');
   } catch (err) {
-    appendLog(job.id, err.message);
-    setStatus(job.id, 'failed', err.message);
+    await appendLog(job.id, err.message);
+    await setStatus(job.id, 'failed', err.message);
     if (job.type === 'ticket' && job.ref_id) {
-      db.prepare('UPDATE tickets SET status = ?, notes = ? WHERE id = ?').run('failed', err.message, job.ref_id);
+      await col('tickets').updateOne({ _id: job.ref_id }, { $set: { status: 'failed', notes: err.message } });
     }
   } finally {
     running = false;
   }
 }
 
-export function enqueue({ userId, type, refId }) {
+export async function enqueue({ userId, type, refId }) {
   const id = randomUUID();
   const now = nowIso();
-  db.prepare(
-    `INSERT INTO jobs (id, user_id, type, ref_id, status, log, error, created_at, updated_at)
-     VALUES (?, ?, ?, ?, 'queued', '', NULL, ?, ?)`
-  ).run(id, userId, type, refId || null, now, now);
-  return db.prepare('SELECT * FROM jobs WHERE id = ?').get(id);
+  await col('jobs').insertOne({
+    _id: id,
+    user_id: userId,
+    type,
+    ref_id: refId || null,
+    status: 'queued',
+    log: '',
+    error: null,
+    created_at: now,
+    updated_at: now
+  });
+  return serialize(await col('jobs').findOne({ _id: id }));
 }
 
 export function startWorkerLoop() {

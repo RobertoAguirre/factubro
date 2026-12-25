@@ -150,7 +150,7 @@ class _HomeScreenState extends State<HomeScreen> {
     setState(() => busy = true);
     try {
       final rfcs = (me?['rfcs'] as List?) ?? [];
-      final rfc = rfcs.cast<Map>().firstWhere((r) => r['is_default'] == 1, orElse: () => rfcs.isNotEmpty ? rfcs.first as Map : {});
+      final rfc = rfcs.cast<Map>().firstWhere((r) => r['is_default'] == true || r['is_default'] == 1, orElse: () => rfcs.isNotEmpty ? rfcs.first as Map : {});
       await Api.uploadTicket(shot.path, rfcId: rfc['id'] as String?);
       await refresh();
     } catch (e) {

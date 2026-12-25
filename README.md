@@ -46,7 +46,9 @@ flutter pub get
 flutter run --dart-define=API_URL=http://TU_IP:3001
 ```
 
-Pon en `backend/.env` una llave de visión: `GEMINI_API_KEY` o `OPENAI_API_KEY`. Sin ella el ticket queda en revisión manual.
+En `backend/.env` pega tu `MONGODB_URI` de Atlas y, si vas a leer tickets con IA, `GEMINI_API_KEY` o `OPENAI_API_KEY`. Sin la llave de visión el ticket queda en revisión manual.
+
+En Atlas: crea el cluster, un usuario de base de datos, y en Network Access permite la IP del servidor (o `0.0.0.0/0` solo en desarrollo). La URI debe incluir la base `factubro`.
 
 ## Uso
 

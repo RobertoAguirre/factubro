@@ -6,7 +6,7 @@ import cors from 'cors';
 import multer from 'multer';
 import bcrypt from 'bcryptjs';
 import { config } from './config.js';
-import { db, nowIso } from './db.js';
+import { col, connectMongo, nowIso, pingMongo, serialize, serializeAll } from './db.js';
 import { authRequired, publicUser, signToken } from './auth.js';
 import { encrypt } from './crypto.js';
 import { fiscalSnapshot, isValidRfc, normalizeRfc, personTypeFromRfc } from './fiscal.js';
@@ -25,35 +25,49 @@ app.use(express.json({ limit: '2mb' }));
 app.use('/uploads', express.static(config.uploadDir));
 app.use('/files', authRequired, express.static(config.invoiceDir));
 
-function seedEnvCredentials(userId) {
+function ticketView(ticket) {
+  const row = serialize(ticket);
+  if (!row) return null;
+  return { ...row, extracted: row.extracted || {} };
+}
+
+async function seedEnvCredentials(userId) {
   if (!config.credentialsJson) return;
-  const existing = db.prepare('SELECT COUNT(*) AS n FROM credentials WHERE user_id = ?').get(userId);
-  if (existing.n > 0) return;
+  const existing = await col('credentials').countDocuments({ user_id: userId });
+  if (existing > 0) return;
   let dict;
   try {
     dict = JSON.parse(config.credentialsJson);
   } catch {
     return;
   }
-  const insert = db.prepare(
-    `INSERT INTO credentials (id, user_id, provider, label, username, secret_encrypted, extra_json, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, '{}', ?)`
-  );
+  const docs = [];
   for (const [provider, value] of Object.entries(dict)) {
     if (!value?.username || !value?.password) continue;
-    insert.run(randomUUID(), userId, provider, provider, value.username, encrypt(value.password), nowIso());
+    docs.push({
+      _id: randomUUID(),
+      user_id: userId,
+      provider,
+      label: provider,
+      username: value.username,
+      secret_encrypted: encrypt(value.password),
+      extra: {},
+      created_at: nowIso()
+    });
   }
+  if (docs.length) await col('credentials').insertMany(docs);
 }
 
-app.get('/health', (_req, res) => {
-  res.json({ ok: true, fiscal: fiscalSnapshot() });
+app.get('/health', async (_req, res) => {
+  const mongo = await pingMongo().catch(() => false);
+  res.json({ ok: mongo, mongo, fiscal: fiscalSnapshot() });
 });
 
 app.get('/meta', (_req, res) => {
   res.json({ fiscal: fiscalSnapshot(), ticketPortals, infraProviders });
 });
 
-app.post('/auth/register', (req, res) => {
+app.post('/auth/register', async (req, res) => {
   const email = String(req.body.email || '')
     .trim()
     .toLowerCase();
@@ -61,42 +75,46 @@ app.post('/auth/register', (req, res) => {
   if (!email.includes('@') || password.length < 8) {
     return res.status(400).json({ error: 'Email válido y contraseña de al menos 8 caracteres' });
   }
-  const exists = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
+  const exists = await col('users').findOne({ email });
   if (exists) return res.status(409).json({ error: 'Ese email ya está registrado' });
   const user = { id: randomUUID(), email };
-  db.prepare('INSERT INTO users (id, email, password_hash, created_at) VALUES (?, ?, ?, ?)').run(
-    user.id,
+  await col('users').insertOne({
+    _id: user.id,
     email,
-    bcrypt.hashSync(password, 10),
-    nowIso()
-  );
-  seedEnvCredentials(user.id);
+    password_hash: bcrypt.hashSync(password, 10),
+    created_at: nowIso()
+  });
+  await seedEnvCredentials(user.id);
   res.json({ token: signToken(user), user: publicUser(user) });
 });
 
-app.post('/auth/login', (req, res) => {
+app.post('/auth/login', async (req, res) => {
   const email = String(req.body.email || '')
     .trim()
     .toLowerCase();
   const password = String(req.body.password || '');
-  const user = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+  const user = serialize(await col('users').findOne({ email }));
   if (!user || !bcrypt.compareSync(password, user.password_hash)) {
     return res.status(401).json({ error: 'Email o contraseña incorrectos' });
   }
-  seedEnvCredentials(user.id);
+  await seedEnvCredentials(user.id);
   res.json({ token: signToken(user), user: publicUser(user) });
 });
 
-app.get('/me', authRequired, (req, res) => {
-  const rfcs = db.prepare('SELECT * FROM rfcs WHERE user_id = ? ORDER BY is_default DESC, created_at').all(req.user.id);
+app.get('/me', authRequired, async (req, res) => {
+  const rfcs = serializeAll(
+    await col('rfcs').find({ user_id: req.user.id }).sort({ is_default: -1, created_at: 1 }).toArray()
+  );
   res.json({ user: publicUser(req.user), rfcs, fiscal: fiscalSnapshot() });
 });
 
-app.get('/rfcs', authRequired, (req, res) => {
-  res.json(db.prepare('SELECT * FROM rfcs WHERE user_id = ? ORDER BY is_default DESC, created_at').all(req.user.id));
+app.get('/rfcs', authRequired, async (req, res) => {
+  res.json(
+    serializeAll(await col('rfcs').find({ user_id: req.user.id }).sort({ is_default: -1, created_at: 1 }).toArray())
+  );
 });
 
-app.post('/rfcs', authRequired, (req, res) => {
+app.post('/rfcs', authRequired, async (req, res) => {
   const rfc = normalizeRfc(req.body.rfc);
   if (!isValidRfc(rfc)) return res.status(400).json({ error: 'RFC inválido' });
   const legalName = String(req.body.legal_name || '').trim();
@@ -105,11 +123,11 @@ app.post('/rfcs', authRequired, (req, res) => {
   if (!legalName || !taxRegime || !/^\d{5}$/.test(postalCode)) {
     return res.status(400).json({ error: 'Nombre, régimen y CP de 5 dígitos son obligatorios' });
   }
-  const count = db.prepare('SELECT COUNT(*) AS n FROM rfcs WHERE user_id = ?').get(req.user.id).n;
-  const isDefault = req.body.is_default || count === 0 ? 1 : 0;
-  if (isDefault) db.prepare('UPDATE rfcs SET is_default = 0 WHERE user_id = ?').run(req.user.id);
+  const count = await col('rfcs').countDocuments({ user_id: req.user.id });
+  const isDefault = Boolean(req.body.is_default || count === 0);
+  if (isDefault) await col('rfcs').updateMany({ user_id: req.user.id }, { $set: { is_default: false } });
   const row = {
-    id: randomUUID(),
+    _id: randomUUID(),
     user_id: req.user.id,
     rfc,
     legal_name: legalName,
@@ -121,65 +139,57 @@ app.post('/rfcs', authRequired, (req, res) => {
     created_at: nowIso()
   };
   try {
-    db.prepare(
-      `INSERT INTO rfcs (id, user_id, rfc, legal_name, tax_regime, postal_code, cfdi_use, person_type, is_default, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(row.id, row.user_id, row.rfc, row.legal_name, row.tax_regime, row.postal_code, row.cfdi_use, row.person_type, row.is_default, row.created_at);
+    await col('rfcs').insertOne(row);
   } catch {
     return res.status(409).json({ error: 'Ese RFC ya está dado de alta' });
   }
-  res.json(row);
+  res.json(serialize(row));
 });
 
-app.delete('/rfcs/:id', authRequired, (req, res) => {
-  db.prepare('DELETE FROM rfcs WHERE id = ? AND user_id = ?').run(req.params.id, req.user.id);
+app.delete('/rfcs/:id', authRequired, async (req, res) => {
+  await col('rfcs').deleteOne({ _id: req.params.id, user_id: req.user.id });
   res.json({ ok: true });
 });
 
-app.get('/credentials', authRequired, (req, res) => {
-  const rows = db
-    .prepare('SELECT id, provider, label, username, extra_json, created_at FROM credentials WHERE user_id = ? ORDER BY created_at')
-    .all(req.user.id);
-  res.json(rows);
+app.get('/credentials', authRequired, async (req, res) => {
+  const rows = serializeAll(await col('credentials').find({ user_id: req.user.id }).sort({ created_at: 1 }).toArray());
+  res.json(rows.map(({ secret_encrypted, ...rest }) => rest));
 });
 
-app.post('/credentials', authRequired, (req, res) => {
+app.post('/credentials', authRequired, async (req, res) => {
   const provider = String(req.body.provider || '').trim();
   const username = String(req.body.username || '').trim();
   const password = String(req.body.password || '');
   if (!provider || !username || !password) return res.status(400).json({ error: 'Proveedor, usuario y contraseña' });
   const row = {
-    id: randomUUID(),
+    _id: randomUUID(),
     user_id: req.user.id,
     provider,
     label: String(req.body.label || provider),
     username,
     secret_encrypted: encrypt(password),
-    extra_json: JSON.stringify(req.body.extra || {}),
+    extra: req.body.extra || {},
     created_at: nowIso()
   };
-  db.prepare(
-    `INSERT INTO credentials (id, user_id, provider, label, username, secret_encrypted, extra_json, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(row.id, row.user_id, row.provider, row.label, row.username, row.secret_encrypted, row.extra_json, row.created_at);
-  res.json({ id: row.id, provider: row.provider, label: row.label, username: row.username });
+  await col('credentials').insertOne(row);
+  res.json({ id: row._id, provider: row.provider, label: row.label, username: row.username });
 });
 
-app.delete('/credentials/:id', authRequired, (req, res) => {
-  db.prepare('DELETE FROM credentials WHERE id = ? AND user_id = ?').run(req.params.id, req.user.id);
+app.delete('/credentials/:id', authRequired, async (req, res) => {
+  await col('credentials').deleteOne({ _id: req.params.id, user_id: req.user.id });
   res.json({ ok: true });
 });
 
-app.get('/tickets', authRequired, (req, res) => {
-  const rows = db.prepare('SELECT * FROM tickets WHERE user_id = ? ORDER BY created_at DESC').all(req.user.id);
-  res.json(rows.map((t) => ({ ...t, extracted: JSON.parse(t.extracted_json || '{}') })));
+app.get('/tickets', authRequired, async (req, res) => {
+  const rows = await col('tickets').find({ user_id: req.user.id }).sort({ created_at: -1 }).toArray();
+  res.json(rows.map(ticketView));
 });
 
-app.get('/tickets/:id', authRequired, (req, res) => {
-  const ticket = db.prepare('SELECT * FROM tickets WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
+app.get('/tickets/:id', authRequired, async (req, res) => {
+  const ticket = ticketView(await col('tickets').findOne({ _id: req.params.id, user_id: req.user.id }));
   if (!ticket) return res.status(404).json({ error: 'Ticket no encontrado' });
-  const job = db.prepare('SELECT * FROM jobs WHERE ref_id = ? ORDER BY created_at DESC LIMIT 1').get(ticket.id);
-  res.json({ ...ticket, extracted: JSON.parse(ticket.extracted_json || '{}'), job });
+  const job = serialize(await col('jobs').find({ ref_id: ticket.id }).sort({ created_at: -1 }).limit(1).next());
+  res.json({ ...ticket, job });
 });
 
 app.post('/tickets', authRequired, upload.single('photo'), async (req, res) => {
@@ -191,86 +201,89 @@ app.post('/tickets', authRequired, upload.single('photo'), async (req, res) => {
 
   let rfcId = req.body.rfc_id || null;
   if (!rfcId) {
-    rfcId = db.prepare('SELECT id FROM rfcs WHERE user_id = ? AND is_default = 1').get(req.user.id)?.id || null;
+    rfcId = (await col('rfcs').findOne({ user_id: req.user.id, is_default: true }))?._id || null;
   }
 
   const extracted = await extractTicket(dest);
   const ticket = {
-    id: randomUUID(),
+    _id: randomUUID(),
     user_id: req.user.id,
     rfc_id: rfcId,
     image_path: filename,
     merchant: extracted.portalName || extracted.merchant,
     portal_url: extracted.portalUrl,
-    extracted_json: JSON.stringify(extracted),
+    extracted,
     status: extracted.ready && rfcId ? 'queued' : 'needs_review',
     notes: extracted.ocrError || (rfcId ? null : 'Agrega un RFC para facturar'),
     created_at: nowIso()
   };
-  db.prepare(
-    `INSERT INTO tickets (id, user_id, rfc_id, image_path, merchant, portal_url, extracted_json, status, notes, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    ticket.id,
-    ticket.user_id,
-    ticket.rfc_id,
-    ticket.image_path,
-    ticket.merchant,
-    ticket.portal_url,
-    ticket.extracted_json,
-    ticket.status,
-    ticket.notes,
-    ticket.created_at
-  );
+  await col('tickets').insertOne(ticket);
 
   let job = null;
-  if (ticket.status === 'queued') job = enqueue({ userId: req.user.id, type: 'ticket', refId: ticket.id });
-  res.json({ ...ticket, extracted, job });
+  if (ticket.status === 'queued') job = await enqueue({ userId: req.user.id, type: 'ticket', refId: ticket._id });
+  res.json({ ...ticketView(ticket), job });
 });
 
-app.post('/tickets/:id/confirm', authRequired, (req, res) => {
-  const ticket = db.prepare('SELECT * FROM tickets WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
+app.post('/tickets/:id/confirm', authRequired, async (req, res) => {
+  const ticket = serialize(await col('tickets').findOne({ _id: req.params.id, user_id: req.user.id }));
   if (!ticket) return res.status(404).json({ error: 'Ticket no encontrado' });
-  const extracted = { ...JSON.parse(ticket.extracted_json || '{}'), ...req.body.extracted };
+  const extracted = { ...(ticket.extracted || {}), ...req.body.extracted };
   const rfcId = req.body.rfc_id || ticket.rfc_id;
   if (!rfcId) return res.status(400).json({ error: 'Elige un RFC' });
-  db.prepare(
-    `UPDATE tickets SET rfc_id = ?, merchant = ?, portal_url = ?, extracted_json = ?, status = 'queued', notes = NULL WHERE id = ?`
-  ).run(rfcId, extracted.portalName || extracted.merchant, extracted.portalUrl, JSON.stringify(extracted), ticket.id);
-  const job = enqueue({ userId: req.user.id, type: 'ticket', refId: ticket.id });
+  await col('tickets').updateOne(
+    { _id: ticket.id },
+    {
+      $set: {
+        rfc_id: rfcId,
+        merchant: extracted.portalName || extracted.merchant,
+        portal_url: extracted.portalUrl,
+        extracted,
+        status: 'queued',
+        notes: null
+      }
+    }
+  );
+  const job = await enqueue({ userId: req.user.id, type: 'ticket', refId: ticket.id });
   res.json({ ok: true, job });
 });
 
-app.post('/infra/run', authRequired, (req, res) => {
-  const n = db.prepare('SELECT COUNT(*) AS n FROM credentials WHERE user_id = ?').get(req.user.id).n;
+app.post('/infra/run', authRequired, async (req, res) => {
+  const n = await col('credentials').countDocuments({ user_id: req.user.id });
   if (!n) return res.status(400).json({ error: 'Guarda al menos una credencial de infraestructura' });
-  const job = enqueue({ userId: req.user.id, type: 'infra', refId: null });
+  const job = await enqueue({ userId: req.user.id, type: 'infra', refId: null });
   res.json(job);
 });
 
-app.get('/jobs', authRequired, (req, res) => {
-  res.json(db.prepare('SELECT * FROM jobs WHERE user_id = ? ORDER BY created_at DESC LIMIT 50').all(req.user.id));
+app.get('/jobs', authRequired, async (req, res) => {
+  res.json(serializeAll(await col('jobs').find({ user_id: req.user.id }).sort({ created_at: -1 }).limit(50).toArray()));
 });
 
-app.get('/jobs/:id', authRequired, (req, res) => {
-  const job = db.prepare('SELECT * FROM jobs WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
+app.get('/jobs/:id', authRequired, async (req, res) => {
+  const job = serialize(await col('jobs').findOne({ _id: req.params.id, user_id: req.user.id }));
   if (!job) return res.status(404).json({ error: 'Trabajo no encontrado' });
   res.json(job);
 });
 
-app.get('/invoices', authRequired, (req, res) => {
-  res.json(db.prepare('SELECT * FROM invoices WHERE user_id = ? ORDER BY created_at DESC').all(req.user.id));
+app.get('/invoices', authRequired, async (req, res) => {
+  res.json(serializeAll(await col('invoices').find({ user_id: req.user.id }).sort({ created_at: -1 }).toArray()));
 });
 
-app.get('/invoices/:id/download/:kind', authRequired, (req, res) => {
-  const invoice = db.prepare('SELECT * FROM invoices WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
+app.get('/invoices/:id/download/:kind', authRequired, async (req, res) => {
+  const invoice = serialize(await col('invoices').findOne({ _id: req.params.id, user_id: req.user.id }));
   if (!invoice) return res.status(404).json({ error: 'Factura no encontrada' });
   const file = req.params.kind === 'xml' ? invoice.xml_path : invoice.pdf_path;
   if (!file || !fs.existsSync(file)) return res.status(404).json({ error: 'Archivo no disponible' });
   res.download(file);
 });
 
+app.use((err, _req, res, _next) => {
+  console.error(err);
+  res.status(500).json({ error: 'Error interno' });
+});
+
+await connectMongo();
 app.listen(config.port, () => {
   console.log(`FactuBro API en http://localhost:${config.port}`);
+  console.log(`MongoDB Atlas: ${config.mongoDb}`);
   if (process.env.WORKER_INLINE !== 'false') startWorkerLoop();
 });
