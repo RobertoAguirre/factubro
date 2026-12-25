@@ -1,0 +1,67 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { config } from '../../config.js';
+import { clickFirst, fillFirst, folioSelectors, rfcSelectors } from '../helpers.js';
+
+export async function runTicketAdapter({ page, ticket, rfc, extracted, log }) {
+  const url = extracted.portalUrl || ticket.portal_url;
+  if (!url) throw new Error('No hay URL de portal. Confirma el comercio o escribe la URL del ticket.');
+
+  log(`Abriendo ${url}`);
+  await page.goto(url, { waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(1500);
+
+  await fillFirst(page, folioSelectors(), extracted.folio);
+  await fillFirst(page, ['input[name*="web" i]', 'input[id*="web" i]', 'input[placeholder*="Web" i]'], extracted.webId);
+  await fillFirst(page, ['input[name*="estacion" i]', 'input[id*="estacion" i]'], extracted.station);
+  await fillFirst(page, ['input[name*="total" i]', 'input[id*="total" i]', 'input[name*="importe" i]', 'input[placeholder*="total" i]'], extracted.total);
+  await fillFirst(page, ['input[type="date"]', 'input[name*="fecha" i]'], extracted.date);
+  await clickFirst(page, ['button:has-text("Continuar")', 'button:has-text("Buscar")', 'button:has-text("Validar")', 'input[type="submit"]']);
+  await page.waitForTimeout(1200);
+
+  await fillFirst(page, rfcSelectors(), rfc.rfc);
+  await fillFirst(page, ['input[name*="razon" i]', 'input[name*="nombre" i]', 'input[id*="nombre" i]', 'input[placeholder*="razón" i]', 'input[placeholder*="nombre" i]'], rfc.legal_name);
+  await fillFirst(page, ['input[name*="cp" i]', 'input[name*="postal" i]', 'input[id*="cp" i]', 'input[placeholder*="postal" i]'], rfc.postal_code);
+  await fillFirst(page, ['input[name*="regimen" i]', 'select[name*="regimen" i]', 'input[id*="regimen" i]'], rfc.tax_regime);
+  await fillFirst(page, ['select[name*="uso" i]', 'input[name*="uso" i]', 'select[id*="uso" i]'], rfc.cfdi_use);
+  await fillFirst(page, ['input[type="email"]', 'input[name*="mail" i]', 'input[name*="correo" i]'], ticket.email);
+
+  const shot = path.join(config.screenshotDir, `${ticket.id}.png`);
+  await page.screenshot({ path: shot, fullPage: true });
+  log(`Captura guardada: ${shot}`);
+
+  const downloadDir = path.join(config.invoiceDir, ticket.user_id, ticket.id);
+  fs.mkdirSync(downloadDir, { recursive: true });
+
+  const downloadPromise = page.waitForEvent('download', { timeout: 8000 }).catch(() => null);
+  await clickFirst(page, [
+    'button:has-text("Facturar")',
+    'button:has-text("Generar")',
+    'button:has-text("Emitir")',
+    'a:has-text("XML")',
+    'a:has-text("PDF")',
+    'button[type="submit"]'
+  ]);
+  const download = await downloadPromise;
+  const files = [];
+  if (download) {
+    const dest = path.join(downloadDir, download.suggestedFilename());
+    await download.saveAs(dest);
+    files.push(dest);
+    log(`Descargado ${dest}`);
+  }
+
+  const after = path.join(config.screenshotDir, `${ticket.id}-final.png`);
+  await page.screenshot({ path: after, fullPage: true });
+
+  return {
+    files,
+    screenshot: after,
+    merchant: extracted.portalName || extracted.merchant,
+    needsHuman: files.length === 0,
+    message:
+      files.length === 0
+        ? 'El portal se abrió y se llenaron los datos detectados. Revisa la captura: algunos sitios piden captcha, cuenta o un segundo paso.'
+        : 'Factura descargada'
+  };
+}
