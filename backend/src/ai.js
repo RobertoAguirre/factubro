@@ -19,6 +19,24 @@ async function post(name, url, headers, body) {
   }
 }
 
+async function deepinfra(parts, { schema }) {
+  const content = parts.map((part) =>
+    part.image
+      ? { type: 'image_url', image_url: { url: `data:${part.mimeType};base64,${part.image.toString('base64')}` } }
+      : { type: 'text', text: part.text }
+  );
+  const body = {
+    model: config.deepinfraModel,
+    max_tokens: 8000,
+    reasoning_effort: 'low',
+    messages: [{ role: 'user', content }]
+  };
+  if (schema) body.response_format = { type: 'json_schema', json_schema: { name: 'respuesta', schema } };
+  const url = 'https://api.deepinfra.com/v1/openai/chat/completions';
+  const data = await post('DeepInfra', url, { Authorization: `Bearer ${config.deepinfraKey}` }, body);
+  return data.choices?.[0]?.message?.content || '';
+}
+
 async function deepseek(parts, { schema, search }) {
   const content = parts.map((part) =>
     part.image
@@ -63,8 +81,12 @@ async function gemini(parts, { schema, search }) {
 
 // parts: [{ text }] o [{ image: Buffer, mimeType }]. Con schema devuelve un objeto; sin él, texto.
 export async function askAI(parts, options = {}) {
-  const providers = [config.deepseekKey && deepseek, config.geminiKey && gemini].filter(Boolean);
-  if (!providers.length) throw new Error('Falta DEEPSEEK_API_KEY o GEMINI_API_KEY para operar portales con IA');
+  const providers = [
+    config.deepinfraKey && !options.search && deepinfra, // no ofrece búsqueda web
+    config.deepseekKey && deepseek,
+    config.geminiKey && gemini
+  ].filter(Boolean);
+  if (!providers.length) throw new Error('Falta DEEPINFRA_API_KEY (no busca en internet), DEEPSEEK_API_KEY o GEMINI_API_KEY');
   const errors = [];
   for (const ask of providers) {
     try {

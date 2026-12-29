@@ -20,6 +20,8 @@ export const config = {
   mongoUri: process.env.MONGODB_URI || '',
   mongoDb: process.env.MONGODB_DB || 'factubro',
   geminiKey: process.env.GEMINI_API_KEY || '',
+  deepinfraKey: process.env.DEEPINFRA_API_KEY || '',
+  deepinfraModel: process.env.DEEPINFRA_MODEL || 'deepseek-ai/DeepSeek-V4.1-Flash-1214',
   deepseekKey: process.env.DEEPSEEK_API_KEY || '',
   deepseekModel: process.env.DEEPSEEK_MODEL || 'deepseek-flash',
   openaiKey: process.env.OPENAI_API_KEY || '',
