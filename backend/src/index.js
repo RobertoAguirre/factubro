@@ -20,7 +20,13 @@ const upload = multer({
   limits: { fileSize: 12 * 1024 * 1024 }
 });
 
-app.use(cors({ origin: config.corsOrigin, credentials: true }));
+app.set('trust proxy', 1);
+app.use(
+  cors({
+    origin: config.corsOrigin.includes('*') ? true : config.corsOrigin,
+    credentials: true
+  })
+);
 app.use(express.json({ limit: '2mb' }));
 app.use('/uploads', express.static(config.uploadDir));
 app.use('/files', authRequired, express.static(config.invoiceDir));
@@ -60,7 +66,7 @@ async function seedEnvCredentials(userId) {
 
 app.get('/health', async (_req, res) => {
   const mongo = await pingMongo().catch(() => false);
-  res.json({ ok: mongo, mongo, fiscal: fiscalSnapshot() });
+  res.status(mongo ? 200 : 503).json({ ok: mongo, mongo, fiscal: fiscalSnapshot() });
 });
 
 app.get('/meta', (_req, res) => {
@@ -282,8 +288,9 @@ app.use((err, _req, res, _next) => {
 });
 
 await connectMongo();
-app.listen(config.port, () => {
-  console.log(`FactuBro API en http://localhost:${config.port}`);
+await col('jobs').updateMany({ status: 'running' }, { $set: { status: 'queued', updated_at: nowIso() } });
+app.listen(config.port, config.host, () => {
+  console.log(`FactuBro API en http://${config.host}:${config.port}`);
   console.log(`MongoDB Atlas: ${config.mongoDb}`);
   if (process.env.WORKER_INLINE !== 'false') startWorkerLoop();
 });

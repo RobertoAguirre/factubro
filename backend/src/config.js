@@ -5,9 +5,11 @@ import { fileURLToPath } from 'node:url';
 dotenv.config();
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const dataRoot = process.env.DATA_DIR || root;
 
 export const config = {
   port: Number(process.env.PORT || 3001),
+  host: process.env.HOST || '0.0.0.0',
   nodeEnv: process.env.NODE_ENV || 'development',
   corsOrigin: (process.env.CORS_ORIGIN || 'http://localhost:5173')
     .split(',')
@@ -25,7 +27,8 @@ export const config = {
   playwrightTimeout: Number(process.env.PLAYWRIGHT_TIMEOUT_MS || 45000),
   credentialsJson: process.env.CREDENTIALS_JSON || '',
   tz: process.env.TZ || 'America/Chihuahua',
-  uploadDir: path.join(root, 'uploads'),
-  invoiceDir: path.join(root, 'invoices'),
-  screenshotDir: path.join(root, 'screenshots')
+  dataRoot,
+  uploadDir: path.join(dataRoot, 'uploads'),
+  invoiceDir: path.join(dataRoot, 'invoices'),
+  screenshotDir: path.join(dataRoot, 'screenshots')
 };

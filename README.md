@@ -1,33 +1,28 @@
 # FactuBro
 
-Facturación a partir de la foto de un ticket, y descarga de invoices de infraestructura. Multi-tenant por email, con uno o más RFC (negocio y persona física).
+Facturación a partir de la foto de un ticket, y descarga de invoices de infraestructura. Multi-tenant por email, con uno o más RFC.
 
-Hoy el criterio fiscal usa zona `America/Chihuahua`.
+Zona fiscal: `America/Chihuahua`.
 
 ## Piezas
 
-| Carpeta | Stack | Dónde corre |
+| Pieza | Stack | Hospedaje |
 | --- | --- | --- |
-| `frontend/` | SvelteKit | Vercel |
-| `mobile/` | Flutter Android | Celular |
-| `backend/` | Node.js + API | Servidor persistente |
-| worker | Playwright + Chromium | El mismo servidor, **no** Vercel |
+| Web | SvelteKit | Vercel |
+| API + jobs Playwright | Node.js + Chromium | Render (Docker) |
+| App | Flutter Android | Celular |
+| Datos | MongoDB Atlas | Atlas |
 
-El worker entra a los portales. En desarrollo el API lo arranca solo (`WORKER_INLINE=true`). En producción:
+Playwright necesita un proceso vivo y Chromium. Por eso el API y los jobs van juntos en **un** servicio Docker de Render, con disco persistente. Vercel solo sirve la web.
 
-```bash
-# API
-WORKER_INLINE=false npm start
-
-# Worker
-npm run worker
-```
+Plan mínimo recomendado en Render: `1c-2g` (Chromium usa bastante RAM). El plan free se duerme y corta los jobs.
 
 ## Arranque local
 
 ```bash
 cd backend
 cp .env.example .env
+# pega MONGODB_URI, JWT_SECRET, APP_KEY y una llave de visión
 npm install
 npx playwright install chromium
 npm run dev
@@ -40,23 +35,32 @@ npm install
 npm run dev
 ```
 
+## Render (API + Playwright)
+
+1. Sube el repo a GitHub.
+2. En Render: New → Blueprint → elige el repo (`render.yaml`).
+3. Completa los secretos: `MONGODB_URI`, `JWT_SECRET`, `APP_KEY`, `CORS_ORIGIN`, y `GEMINI_API_KEY` o `OPENAI_API_KEY`.
+4. `CORS_ORIGIN` debe ser la URL de Vercel, por ejemplo `https://factubro.vercel.app`.
+5. En Atlas → Network Access permite `0.0.0.0/0` (Render no tiene IP fija en planes normales).
+
+El disco queda en `/app/data` para fotos, XML y PDF.
+
+## Vercel (web)
+
+1. Importa el repo, root `frontend`.
+2. Variable `API_URL=https://factubro-api.onrender.com`.
+
+## Flutter
+
 ```bash
-cd mobile
-flutter pub get
-flutter run --dart-define=API_URL=http://TU_IP:3001
+flutter run --dart-define=API_URL=https://factubro-api.onrender.com
 ```
-
-En `backend/.env` pega tu `MONGODB_URI` de Atlas y, si vas a leer tickets con IA, `GEMINI_API_KEY` o `OPENAI_API_KEY`. Sin la llave de visión el ticket queda en revisión manual.
-
-En Atlas: crea el cluster, un usuario de base de datos, y en Network Access permite la IP del servidor (o `0.0.0.0/0` solo en desarrollo). La URI debe incluir la base `factubro`.
 
 ## Uso
 
 1. Crea cuenta con tu email.
-2. Da de alta tus RFC (CFDI 4.0: nombre, régimen y CP de la constancia).
-3. En el celular: abre, toma foto, listo.
-4. Guarda credenciales de DigitalOcean, Vercel, etc. y pide sacar invoices.
+2. Da de alta tus RFC.
+3. Sube la foto del ticket.
+4. En Infra guarda credenciales de DigitalOcean, Vercel, etc.
 
-Las credenciales de cada usuario se cifran. `CREDENTIALS_JSON` en `.env` solo importa un diccionario inicial si esa cuenta aún no tiene ninguna.
-
-Los portales cambian y a veces piden captcha o 2FA. Si el worker no puede terminar, deja captura y el ticket en revisión.
+Las credenciales de portales se cifran y viven en Atlas. En `.env` solo van secretos de la app.

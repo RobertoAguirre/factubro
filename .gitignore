@@ -10,6 +10,9 @@ backend/uploads/*
 backend/invoices/*
 !backend/invoices/.gitkeep
 backend/screenshots/
+backend/data/uploads/
+backend/data/invoices/
+backend/data/screenshots/
 frontend/.env
 backend/.env
 frontend/.svelte-kit/

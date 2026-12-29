@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { config } from './config.js';
 import { col, nowIso, serialize } from './db.js';
 import { decrypt } from './crypto.js';
 import { runInfraJob, runTicketJob } from './playwright/runner.js';
@@ -141,7 +142,7 @@ export async function enqueue({ userId, type, refId }) {
 }
 
 export function startWorkerLoop() {
-  fs.mkdirSync(path.resolve('screenshots'), { recursive: true });
+  fs.mkdirSync(config.screenshotDir, { recursive: true });
   setInterval(() => {
     tickQueue().catch((err) => console.error('worker', err));
   }, 1500);

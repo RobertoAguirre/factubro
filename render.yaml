@@ -1,0 +1,44 @@
+services:
+  - type: web
+    name: factubro-api
+    runtime: docker
+    plan: 1c-2g
+    region: oregon
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    healthCheckPath: /health
+    disk:
+      name: factubro-data
+      mountPath: /app/data
+      sizeGB: 2
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: DATA_DIR
+        value: /app/data
+      - key: WORKER_INLINE
+        value: "true"
+      - key: PLAYWRIGHT_HEADLESS
+        value: "true"
+      - key: PLAYWRIGHT_TIMEOUT_MS
+        value: "60000"
+      - key: TZ
+        value: America/Chihuahua
+      - key: MONGODB_DB
+        value: factubro
+      - key: MONGODB_URI
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: APP_KEY
+        sync: false
+      - key: CORS_ORIGIN
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: CREDENTIALS_JSON
+        sync: false
