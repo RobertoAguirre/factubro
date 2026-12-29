@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { infraProviders } from './catalog.js';
 import { col, nowIso, serialize, serializeAll } from './db.js';
+import { discoverProviderUrls } from './discover.js';
 
 export function isHttpUrl(value) {
   try {
@@ -64,12 +65,30 @@ export async function findProvider(userId, key) {
   );
 }
 
+function optionalUrl(value) {
+  const text = String(value || '').trim();
+  if (!text || text === 'https://...' || text === 'http://...') return '';
+  return isHttpUrl(text) ? text : '';
+}
+
 export async function createProvider(userId, { name, loginUrl, billingUrl }) {
   const cleanName = String(name || '').trim();
-  const login = String(loginUrl || '').trim();
-  const billing = String(billingUrl || '').trim();
-  if (!cleanName || !isHttpUrl(login) || !isHttpUrl(billing)) {
-    const error = new Error('Nombre, URL de login y URL de facturación son obligatorios');
+  let login = optionalUrl(loginUrl);
+  let billing = optionalUrl(billingUrl);
+  if (!cleanName) {
+    const error = new Error('El nombre del proveedor es obligatorio');
+    error.status = 400;
+    throw error;
+  }
+
+  if (!isHttpUrl(login) || !isHttpUrl(billing)) {
+    const found = await discoverProviderUrls(cleanName);
+    if (!isHttpUrl(login)) login = found.loginUrl || '';
+    if (!isHttpUrl(billing)) billing = found.billingUrl || '';
+  }
+
+  if (!isHttpUrl(login) || !isHttpUrl(billing)) {
+    const error = new Error('No encontré las URLs de login y facturación. Escríbelas a mano.');
     error.status = 400;
     throw error;
   }

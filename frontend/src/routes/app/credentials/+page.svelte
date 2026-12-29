@@ -6,6 +6,7 @@
   let providers = $state([]);
   let error = $state('');
   let showNew = $state(false);
+  let savingProvider = $state(false);
   let form = $state({ provider: '', username: '', password: '', label: '' });
   let nuevo = $state({ name: '', loginUrl: '', billingUrl: '' });
 
@@ -33,6 +34,7 @@
   async function crearProveedor(event) {
     event.preventDefault();
     error = '';
+    savingProvider = true;
     try {
       const created = await api('/providers', { method: 'POST', body: JSON.stringify(nuevo) });
       nuevo = { name: '', loginUrl: '', billingUrl: '' };
@@ -41,6 +43,8 @@
       form.provider = created.id;
     } catch (err) {
       error = err.message;
+    } finally {
+      savingProvider = false;
     }
   }
 
@@ -77,18 +81,24 @@
         {showNew ? 'Cancelar' : 'Nuevo proveedor'}
       </button>
     </div>
-    <p class="muted">Los proveedores base ya vienen dados de alta. Si falta uno, créalo con su URL de login y de facturación.</p>
+    <p class="muted">Los proveedores base ya vienen dados de alta. Si falta uno, escribe el nombre y el sistema busca las URLs de login y facturación. Las URLs son opcionales.</p>
+    {#if error && !showNew}<p class="error">{error}</p>{/if}
     {#if showNew}
       <form class="grid" onsubmit={crearProveedor}>
-        <label>Nombre <input bind:value={nuevo.name} required placeholder="Ej. Cursor" /></label>
-        <label>URL de login <input bind:value={nuevo.loginUrl} required placeholder="https://..." /></label>
-        <label>URL de facturación <input bind:value={nuevo.billingUrl} required placeholder="https://..." /></label>
-        <button>Guardar proveedor</button>
+        <label>Nombre <input bind:value={nuevo.name} required placeholder="Ej. Render" /></label>
+        <label>URL de login (opcional) <input bind:value={nuevo.loginUrl} placeholder="Se busca sola si la dejas vacía" /></label>
+        <label>URL de facturación (opcional) <input bind:value={nuevo.billingUrl} placeholder="Se busca sola si la dejas vacía" /></label>
+        <button disabled={savingProvider}>{savingProvider ? 'Buscando URLs...' : 'Guardar proveedor'}</button>
+        {#if error}<p class="error">{error}</p>{/if}
       </form>
     {/if}
     {#each providers as p}
       <p class="row">
-        <span>{p.name} {#if p.builtin}<span class="badge">base</span>{:else}<span class="badge">tuyo</span>{/if}</span>
+        <span>
+          {p.name}
+          {#if p.builtin}<span class="badge">base</span>{:else}<span class="badge">tuyo</span>{/if}
+          {#if !p.builtin}<span class="muted"> · {p.loginUrl} · {p.billingUrl}</span>{/if}
+        </span>
         {#if !p.builtin}
           <button class="ghost" type="button" onclick={() => removeProvider(p.id)}>Borrar</button>
         {/if}
