@@ -22,7 +22,7 @@ export const config = {
   geminiKey: process.env.GEMINI_API_KEY || '',
   openaiKey: process.env.OPENAI_API_KEY || '',
   openaiModel: process.env.OPENAI_MODEL || 'gpt-4o-mini',
-  geminiModel: process.env.GEMINI_MODEL || 'gemini-2.0-flash',
+  geminiModel: process.env.GEMINI_MODEL || 'gemini-3.8-flash',
   playwrightHeadless: process.env.PLAYWRIGHT_HEADLESS !== 'false',
   playwrightTimeout: Number(process.env.PLAYWRIGHT_TIMEOUT_MS || 45000),
   credentialsJson: process.env.CREDENTIALS_JSON || '',
