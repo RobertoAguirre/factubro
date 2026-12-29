@@ -36,6 +36,8 @@ export async function connectMongo() {
     database.collection('rfcs').createIndex({ user_id: 1, rfc: 1 }, { unique: true }),
     database.collection('rfcs').createIndex({ user_id: 1, is_default: -1 }),
     database.collection('credentials').createIndex({ user_id: 1 }),
+    database.collection('providers').createIndex({ builtin: 1, name: 1 }),
+    database.collection('providers').createIndex({ user_id: 1, slug: 1 }),
     database.collection('tickets').createIndex({ user_id: 1, created_at: -1 }),
     database.collection('jobs').createIndex({ status: 1, created_at: 1 }),
     database.collection('jobs').createIndex({ user_id: 1, created_at: -1 }),

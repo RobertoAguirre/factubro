@@ -10,7 +10,8 @@ import { col, connectMongo, nowIso, pingMongo, serialize, serializeAll } from '.
 import { authRequired, publicUser, signToken } from './auth.js';
 import { encrypt } from './crypto.js';
 import { fiscalSnapshot, isValidRfc, normalizeRfc, personTypeFromRfc } from './fiscal.js';
-import { infraProviders, ticketPortals } from './catalog.js';
+import { ticketPortals } from './catalog.js';
+import { createProvider, deleteProvider, findProvider, listProviders, seedBuiltinProviders } from './providers.js';
 import { extractTicket } from './ocr.js';
 import { enqueue, startWorkerLoop } from './queue.js';
 
@@ -70,7 +71,29 @@ app.get('/health', async (_req, res) => {
 });
 
 app.get('/meta', (_req, res) => {
-  res.json({ fiscal: fiscalSnapshot(), ticketPortals, infraProviders });
+  res.json({ fiscal: fiscalSnapshot(), ticketPortals });
+});
+
+app.get('/providers', authRequired, async (req, res) => {
+  res.json(await listProviders(req.user.id));
+});
+
+app.post('/providers', authRequired, async (req, res) => {
+  try {
+    const provider = await createProvider(req.user.id, req.body);
+    res.json(provider);
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message });
+  }
+});
+
+app.delete('/providers/:id', authRequired, async (req, res) => {
+  try {
+    await deleteProvider(req.user.id, req.params.id);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message });
+  }
 });
 
 app.post('/auth/register', async (req, res) => {
@@ -167,11 +190,13 @@ app.post('/credentials', authRequired, async (req, res) => {
   const username = String(req.body.username || '').trim();
   const password = String(req.body.password || '');
   if (!provider || !username || !password) return res.status(400).json({ error: 'Proveedor, usuario y contraseña' });
+  const known = await findProvider(req.user.id, provider);
+  if (!known) return res.status(400).json({ error: 'Ese proveedor no está en tu catálogo' });
   const row = {
     _id: randomUUID(),
     user_id: req.user.id,
     provider,
-    label: String(req.body.label || provider),
+    label: String(req.body.label || known.name),
     username,
     secret_encrypted: encrypt(password),
     extra: req.body.extra || {},
@@ -288,6 +313,7 @@ app.use((err, _req, res, _next) => {
 });
 
 await connectMongo();
+await seedBuiltinProviders();
 await col('jobs').updateMany({ status: 'running' }, { $set: { status: 'queued', updated_at: nowIso() } });
 app.listen(config.port, config.host, () => {
   console.log(`FactuBro API en http://${config.host}:${config.port}`);

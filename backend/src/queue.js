@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { config } from './config.js';
 import { col, nowIso, serialize } from './db.js';
 import { decrypt } from './crypto.js';
+import { findProvider } from './providers.js';
 import { runInfraJob, runTicketJob } from './playwright/runner.js';
 
 let running = false;
@@ -82,7 +83,9 @@ async function processInfra(job) {
   for (const credential of creds) {
     try {
       const secret = decrypt(credential.secret_encrypted);
-      const result = await runInfraJob({ credential, secret, log });
+      const provider = await findProvider(job.user_id, credential.provider);
+      if (!provider) throw new Error(`Proveedor no está en el catálogo: ${credential.provider}`);
+      const result = await runInfraJob({ credential, secret, provider, log });
       if (result.files.some((f) => /\.(pdf|xml|zip)$/i.test(f))) {
         await saveInvoice({
           userId: job.user_id,

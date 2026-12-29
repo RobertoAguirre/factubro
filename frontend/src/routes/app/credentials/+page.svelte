@@ -5,12 +5,15 @@
   let items = $state([]);
   let providers = $state([]);
   let error = $state('');
-  let form = $state({ provider: 'digitalocean', username: '', password: '', label: '' });
+  let showNew = $state(false);
+  let form = $state({ provider: '', username: '', password: '', label: '' });
+  let nuevo = $state({ name: '', loginUrl: '', billingUrl: '' });
 
   async function load() {
-    const [creds, meta] = await Promise.all([api('/credentials'), api('/meta')]);
+    const [creds, catalog] = await Promise.all([api('/credentials'), api('/providers')]);
     items = creds;
-    providers = meta.infraProviders;
+    providers = catalog;
+    if (!form.provider && catalog[0]) form.provider = catalog[0].id;
   }
 
   onMount(() => load().catch((err) => (error = err.message)));
@@ -27,9 +30,33 @@
     }
   }
 
+  async function crearProveedor(event) {
+    event.preventDefault();
+    error = '';
+    try {
+      const created = await api('/providers', { method: 'POST', body: JSON.stringify(nuevo) });
+      nuevo = { name: '', loginUrl: '', billingUrl: '' };
+      showNew = false;
+      await load();
+      form.provider = created.id;
+    } catch (err) {
+      error = err.message;
+    }
+  }
+
   async function remove(id) {
     await api(`/credentials/${id}`, { method: 'DELETE' });
     await load();
+  }
+
+  async function removeProvider(id) {
+    error = '';
+    try {
+      await api(`/providers/${id}`, { method: 'DELETE' });
+      await load();
+    } catch (err) {
+      error = err.message;
+    }
   }
 
   async function runInfra() {
@@ -43,9 +70,35 @@
 </script>
 
 <div class="grid">
+  <section class="card grid">
+    <div class="row" style="justify-content: space-between;">
+      <h2>Catálogo de proveedores</h2>
+      <button type="button" onclick={() => (showNew = !showNew)}>
+        {showNew ? 'Cancelar' : 'Nuevo proveedor'}
+      </button>
+    </div>
+    <p class="muted">Los proveedores base ya vienen dados de alta. Si falta uno, créalo con su URL de login y de facturación.</p>
+    {#if showNew}
+      <form class="grid" onsubmit={crearProveedor}>
+        <label>Nombre <input bind:value={nuevo.name} required placeholder="Ej. Cursor" /></label>
+        <label>URL de login <input bind:value={nuevo.loginUrl} required placeholder="https://..." /></label>
+        <label>URL de facturación <input bind:value={nuevo.billingUrl} required placeholder="https://..." /></label>
+        <button>Guardar proveedor</button>
+      </form>
+    {/if}
+    {#each providers as p}
+      <p class="row">
+        <span>{p.name} {#if p.builtin}<span class="badge">base</span>{:else}<span class="badge">tuyo</span>{/if}</span>
+        {#if !p.builtin}
+          <button class="ghost" type="button" onclick={() => removeProvider(p.id)}>Borrar</button>
+        {/if}
+      </p>
+    {/each}
+  </section>
+
   <form class="card grid" onsubmit={save}>
     <h2>Credenciales de infraestructura</h2>
-    <p class="muted">Se guardan cifradas. El worker las usa solo al sacar invoices. El diccionario CREDENTIALS_JSON del .env se importa al iniciar sesión si aún no tienes ninguna.</p>
+    <p class="muted">Se guardan cifradas. El worker las usa solo al sacar invoices.</p>
     <label>Proveedor
       <select bind:value={form.provider}>
         {#each providers as p}

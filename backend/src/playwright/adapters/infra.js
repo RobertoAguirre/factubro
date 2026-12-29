@@ -1,11 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../../config.js';
-import { providerById } from '../../catalog.js';
 import { clickFirst, fillFirst } from '../helpers.js';
 
-export async function runInfraAdapter({ page, credential, secret, log }) {
-  const provider = providerById(credential.provider);
+export async function runInfraAdapter({ page, credential, secret, provider, log }) {
   if (!provider) throw new Error(`Proveedor no soportado: ${credential.provider}`);
 
   log(`Entrando a ${provider.name}`);
