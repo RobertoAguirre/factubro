@@ -223,6 +223,16 @@ app.get('/tickets/:id', authRequired, async (req, res) => {
   res.json({ ...ticket, job });
 });
 
+app.get('/tickets/:id/screenshot/:kind', authRequired, async (req, res) => {
+  const ticket = await col('tickets').findOne({ _id: req.params.id, user_id: req.user.id });
+  if (!ticket) return res.status(404).json({ error: 'Ticket no encontrado' });
+  const suffix = req.params.kind === 'final' ? '-final' : '';
+  const file = path.join(config.screenshotDir, `${ticket._id}${suffix}.png`);
+  if (!fs.existsSync(file)) return res.status(404).json({ error: 'Captura no disponible' });
+  res.set('Cache-Control', 'no-store');
+  res.sendFile(file);
+});
+
 app.post('/tickets', authRequired, upload.single('photo'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'Sube una foto del ticket' });
   const ext = path.extname(req.file.originalname || '').toLowerCase() || '.jpg';

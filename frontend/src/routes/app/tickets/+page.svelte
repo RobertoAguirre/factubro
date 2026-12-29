@@ -1,6 +1,7 @@
 <script>
   import { onMount } from 'svelte';
   import { api, API } from '#lib/api.js';
+  import Evidence from '#lib/Evidence.svelte';
 
   let tickets = $state([]);
   let rfcs = $state([]);
@@ -37,7 +38,7 @@
 <section class="card">
   <h2>Tickets</h2>
   {#if error}<p class="error">{error}</p>{/if}
-  {#each tickets as ticket}
+  {#each tickets as ticket (ticket.id)}
     <article class="card" style="margin: 0.8rem 0;">
       <div class="row">
         <strong>{ticket.merchant || 'Sin comercio'}</strong>
@@ -59,6 +60,7 @@
         {#if ticket.status === 'needs_review' || ticket.status === 'failed'}
           <button onclick={() => confirm(ticket)}>Confirmar y facturar</button>
         {/if}
+        <Evidence ticketId={ticket.id} />
       </div>
     </article>
   {:else}
