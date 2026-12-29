@@ -7,6 +7,7 @@ import { decrypt } from './crypto.js';
 import { findProvider } from './providers.js';
 import { runInfraJob, runTicketJob } from './playwright/runner.js';
 
+const ANSWER_TIMEOUT_MS = 10 * 60 * 1000;
 let running = false;
 
 async function appendLog(jobId, line) {
@@ -40,9 +41,31 @@ async function saveInvoice({ userId, rfcId, jobId, source, merchant, files, tota
   return id;
 }
 
+async function askUser(ticketId, { text, image }) {
+  fs.writeFileSync(path.join(config.screenshotDir, `${ticketId}-pregunta.png`), image);
+  await col('tickets').updateOne(
+    { _id: ticketId },
+    { $set: { status: 'waiting_user', question: { id: randomUUID(), text, answer: null } } }
+  );
+  const deadline = Date.now() + ANSWER_TIMEOUT_MS;
+  try {
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      const answer = (await col('tickets').findOne({ _id: ticketId }))?.question?.answer;
+      if (answer) return answer;
+    }
+    throw Object.assign(new Error('El portal pidió un dato y no hubo respuesta a tiempo. Vuelve a intentar.'), { stop: true });
+  } finally {
+    await col('tickets').updateOne({ _id: ticketId }, { $set: { status: 'processing' }, $unset: { question: '' } });
+  }
+}
+
 async function processTicket(job) {
   const ticket = serialize(await col('tickets').findOne({ _id: job.ref_id }));
   if (!ticket) throw new Error('Ticket no encontrado');
+  if (ticket.submitted_at) {
+    throw new Error('El intento se interrumpió después de pulsar facturar. Revisa tu correo o el portal antes de reintentar.');
+  }
   const rfc = serialize(await col('rfcs').findOne({ _id: ticket.rfc_id }));
   if (!rfc) throw new Error('Selecciona un RFC antes de facturar');
   const user = serialize(await col('users').findOne({ _id: ticket.user_id }));
@@ -54,7 +77,9 @@ async function processTicket(job) {
     ticket: { ...ticket, email: user.email },
     rfc,
     extracted,
-    log
+    log,
+    ask: (question) => askUser(ticket.id, question),
+    onSubmit: () => col('tickets').updateOne({ _id: ticket.id }, { $set: { submitted_at: nowIso() } })
   });
 
   if (result.files.length) {
@@ -69,7 +94,8 @@ async function processTicket(job) {
     });
     await col('tickets').updateOne({ _id: ticket.id }, { $set: { status: 'done', notes: result.message } });
   } else {
-    await col('tickets').updateOne({ _id: ticket.id }, { $set: { status: 'needs_review', notes: result.message } });
+    const status = result.issued ? 'issued' : 'needs_review';
+    await col('tickets').updateOne({ _id: ticket.id }, { $set: { status, notes: result.message } });
   }
   return result;
 }

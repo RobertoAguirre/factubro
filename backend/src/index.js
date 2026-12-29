@@ -226,7 +226,8 @@ app.get('/tickets/:id', authRequired, async (req, res) => {
 app.get('/tickets/:id/screenshot/:kind', authRequired, async (req, res) => {
   const ticket = await col('tickets').findOne({ _id: req.params.id, user_id: req.user.id });
   if (!ticket) return res.status(404).json({ error: 'Ticket no encontrado' });
-  const suffix = req.params.kind === 'final' ? '-final' : '';
+  const suffix = { antes: '', final: '-final', pregunta: '-pregunta' }[req.params.kind];
+  if (suffix === undefined) return res.status(404).json({ error: 'Captura no disponible' });
   const file = path.join(config.screenshotDir, `${ticket._id}${suffix}.png`);
   if (!fs.existsSync(file)) return res.status(404).json({ error: 'Captura no disponible' });
   res.set('Cache-Control', 'no-store');
@@ -265,9 +266,23 @@ app.post('/tickets', authRequired, upload.single('photo'), async (req, res) => {
   res.json({ ...ticketView(ticket), job });
 });
 
+app.post('/tickets/:id/answer', authRequired, async (req, res) => {
+  const answer = String(req.body.answer || '').trim();
+  if (!answer) return res.status(400).json({ error: 'Escribe una respuesta' });
+  const updated = await col('tickets').updateOne(
+    { _id: req.params.id, user_id: req.user.id, 'question.id': String(req.body.question_id || '') },
+    { $set: { 'question.answer': answer } }
+  );
+  if (!updated.matchedCount) return res.status(409).json({ error: 'Esa pregunta ya no está activa' });
+  res.json({ ok: true });
+});
+
 app.post('/tickets/:id/confirm', authRequired, async (req, res) => {
   const ticket = serialize(await col('tickets').findOne({ _id: req.params.id, user_id: req.user.id }));
   if (!ticket) return res.status(404).json({ error: 'Ticket no encontrado' });
+  if (!['needs_review', 'failed'].includes(ticket.status)) {
+    return res.status(409).json({ error: 'Este ticket ya está en proceso o facturado' });
+  }
   const extracted = { ...(ticket.extracted || {}), ...req.body.extracted };
   const rfcId = req.body.rfc_id || ticket.rfc_id;
   if (!rfcId) return res.status(400).json({ error: 'Elige un RFC' });
@@ -280,7 +295,8 @@ app.post('/tickets/:id/confirm', authRequired, async (req, res) => {
         portal_url: extracted.portalUrl,
         extracted,
         status: 'queued',
-        notes: null
+        notes: null,
+        submitted_at: null
       }
     }
   );

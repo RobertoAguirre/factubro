@@ -2,14 +2,22 @@
   import { onMount } from 'svelte';
   import { api, API } from '#lib/api.js';
   import Evidence from '#lib/Evidence.svelte';
+  import Question from '#lib/Question.svelte';
 
   let tickets = $state([]);
   let rfcs = $state([]);
   let error = $state('');
-  let selected = $state(null);
+
+  const version = (ticket) => JSON.stringify([ticket.status, ticket.notes, ticket.submitted_at, ticket.question?.id]);
 
   async function load() {
-    [tickets, rfcs] = await Promise.all([api('/tickets'), api('/rfcs')]);
+    const [fresh, list] = await Promise.all([api('/tickets'), api('/rfcs')]);
+    rfcs = list;
+    // Conserva lo que se está editando mientras el ticket no cambie en el servidor
+    tickets = fresh.map((ticket) => {
+      const shown = tickets.find((t) => t.id === ticket.id);
+      return shown && version(shown) === version(ticket) ? shown : ticket;
+    });
   }
 
   onMount(() => {
@@ -19,6 +27,7 @@
   });
 
   async function confirm(ticket) {
+    if (ticket.submitted_at && !window.confirm('En el intento anterior ya se pulsó facturar. ¿Revisaste que no se haya emitido?')) return;
     error = '';
     try {
       await api(`/tickets/${ticket.id}/confirm`, {
@@ -45,6 +54,9 @@
         <span class="badge">{ticket.status}</span>
       </div>
       <p class="muted">{ticket.notes || ticket.portal_url || 'Sin URL todavía'}</p>
+      {#if ticket.question}
+        {#key ticket.question.id}<Question ticketId={ticket.id} question={ticket.question} />{/key}
+      {/if}
       <img src={`${API}/uploads/${ticket.image_path}`} alt="Ticket" style="max-width: 220px; border-radius: 10px;" />
       <div class="grid" style="margin-top: 0.8rem;">
         <label>RFC

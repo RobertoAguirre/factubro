@@ -36,4 +36,11 @@ export async function api(path, options = {}) {
   return data;
 }
 
+export async function apiImage(path) {
+  const res = await fetch(`${API}${path}`, { headers: { Authorization: `Bearer ${getToken()}` } });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error('No se pudo cargar la captura');
+  return URL.createObjectURL(await res.blob());
+}
+
 export { API };

@@ -34,26 +34,3 @@ export async function clickFirst(page, selectors) {
   }
   return false;
 }
-
-export function rfcSelectors() {
-  return [
-    'input[name*="rfc" i]',
-    'input[id*="rfc" i]',
-    'input[placeholder*="RFC" i]',
-    '#rfc',
-    'input[name="RFC"]'
-  ];
-}
-
-export function folioSelectors() {
-  return [
-    'input[name*="folio" i]',
-    'input[id*="folio" i]',
-    'input[name*="referencia" i]',
-    'input[id*="referencia" i]',
-    'input[placeholder*="folio" i]',
-    'input[placeholder*="referencia" i]',
-    'input[name*="ticket" i]',
-    'input[name*="codigo" i]'
-  ];
-}

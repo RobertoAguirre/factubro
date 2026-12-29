@@ -1,6 +1,6 @@
 <script>
   import { onDestroy } from 'svelte';
-  import { api, API, getToken } from '#lib/api.js';
+  import { api, apiImage } from '#lib/api.js';
 
   let { ticketId } = $props();
 
@@ -23,12 +23,8 @@
   onDestroy(clear);
 
   async function screenshot(kind) {
-    const res = await fetch(`${API}/tickets/${ticketId}/screenshot/${kind.id}`, {
-      headers: { Authorization: `Bearer ${getToken()}` }
-    });
-    if (res.status === 404) return null;
-    if (!res.ok) throw new Error('No se pudo cargar la captura');
-    return { ...kind, url: URL.createObjectURL(await res.blob()) };
+    const url = await apiImage(`/tickets/${ticketId}/screenshot/${kind.id}`);
+    return url && { ...kind, url };
   }
 
   async function show() {
@@ -60,6 +56,8 @@
   {#each shots as shot}
     <p class="muted">{shot.label}</p>
     <a href={shot.url} target="_blank"><img src={shot.url} alt={shot.label} /></a>
+  {:else}
+    <p class="muted">No hay capturas guardadas de este intento.</p>
   {/each}
 {/if}
 
